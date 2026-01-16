@@ -6,8 +6,11 @@ import sys
 import threading
 from utils import download_video
 from exAudio import convert_flv_to_mp3, split_mp3, process_audio_split
+from utils_parser import extract_urls
+from batch_manager import BatchManager
 
 speech_to_text = None  # 模型实例
+batch_manager = BatchManager()
 
 def is_cuda_available(whisper):
     return whisper.torch.cuda.is_available()
@@ -46,26 +49,66 @@ def show_log(text, state="INFO"):
     log_text.config(state="disabled")
 
 def on_submit_click():
-    global speech_to_text
+    global speech_to_text, batch_manager
     if speech_to_text is None:
         print("Whisper未加载！请点击加载Whisper按钮。")
         return
-    video_link = video_link_entry.get()
-    if not video_link:
-        print("视频链接不能为空！")
+    
+    url = video_link_entry.get()
+    if not url:
+        print("链接不能为空！")
         return
-    if open_popup("是否确定生成？可能耗费时间较长", title="提示") == "cancelled":
+
+    print("正在解析链接...", url)
+    sessdata = cookie_var.get()
+    bvs = extract_urls(url, sessdata=sessdata)
+    
+    if not bvs:
+        print("未找到有效视频链接。")
         return
-    # 提取BV号
-    pattern = r'BV[A-Za-z0-9]+'
-    matches = re.findall(pattern, video_link)
-    if not matches:
-        print("无效的视频链接！")
-        return
-    bv_number = matches[0]
-    print(f"视频链接: {video_link}, BV号: {bv_number}")
-    thread = threading.Thread(target=process_video, args=(bv_number[2:],))
-    thread.start()
+        
+    if len(bvs) == 1:
+        # Single Video Mode
+        bv = bvs[0]
+        print(f"检测到单视频: {bv}")
+        if open_popup(f"确定开始处理视频 {bv} 吗？", title="确认") == "cancelled":
+            return
+        # process_video expects the ID, clean it up if needed or pass as is
+        # download_video handles "BV" prefix check, so passing full BV string is fine.
+        # But wait, original code passed `bv_number[2:]` (stripping BV). 
+        # utils.py adds it back if missing. Let's pass the full string, download_video handles it.
+        # BUT process_video passes it to `download_video`.
+        # Let's verify `download_video` in utils.py
+        # It says: if not bv_number.startswith("BV"): bv_number = "BV" + bv_number
+        # So passing "BV..." is fine.
+        thread = threading.Thread(target=process_video, args=(bv,))
+        thread.start()
+        
+    else:
+        # Batch Mode
+        print(f"检测到批量任务: {len(bvs)} 个视频")
+        if open_popup(f"检测到 {len(bvs)} 个视频。\n确定开始批量处理吗？", title="批量确认") == "cancelled":
+            return
+        thread = threading.Thread(target=process_batch_video, args=(bvs,))
+        thread.start()
+
+# on_batch_submit_click removed (merged into on_submit_click)
+
+def process_batch_video(bvs):
+    # Setup logging redirect to GUI if needed, currently batch_manager prints which is redirected.
+    print("=" * 10)
+    print(f"开始批量处理任务: {len(bvs)} 个")
+    
+    # Use selected model
+    model = model_var.get()
+    
+    try:
+        output_dir = batch_manager.process_batch(bvs, model_name=model)
+        print("=" * 10)
+        print(f"批量处理全部完成！结果目录: {output_dir}")
+        webbrowser.open(output_dir)
+    except Exception as e:
+        print(f"批量处理发生错误: {e}")
 
 def process_video(av_number):
     print("=" * 10)
@@ -181,20 +224,48 @@ def redirect_system_io():
     sys.stderr = StdoutRedirector()
 
 def main():
-    global video_link_entry, log_text, model_var
+    global video_link_entry, log_text, model_var, cookie_var
     app = ttk.Window("Bili2Text - By Lanbin | www.lanbin.top", themename="litera")
     app.geometry("820x540")
     app.iconbitmap("favicon.ico")
     ttk.Label(app, text="Bilibili To Text", font=("Helvetica", 16)).pack(pady=10)
     
-    video_link_frame = ttk.Frame(app)
-    video_link_entry = ttk.Entry(video_link_frame)
+    # --- Global Settings ---
+    settings_frame = ttk.Frame(app)
+    settings_frame.pack(fill=X, padx=20, pady=5)
+    
+    ttk.Label(settings_frame, text="Whisper模型:").pack(side=LEFT, padx=5)
+    
+    model_var = ttk.StringVar(value="medium")
+    model_combobox = ttk.Combobox(settings_frame, textvariable=model_var, values=["tiny", "small", "medium", "large"], state="readonly", width=10)
+    model_combobox.pack(side=LEFT, padx=5)
+    model_combobox.set("small")
+    
+    # Cookie Input
+    ttk.Label(settings_frame, text="SESSDATA (Cookie):").pack(side=LEFT, padx=5)
+    cookie_var = ttk.StringVar()
+    cookie_entry = ttk.Entry(settings_frame, textvariable=cookie_var, width=15, show="*")
+    cookie_entry.pack(side=LEFT, padx=5)
+
+    load_whisper_button = ttk.Button(settings_frame, text="加载/重载模型", command=load_whisper_model, bootstyle="success")
+    load_whisper_button.pack(side=LEFT, padx=10)
+
+    # --- Unified Main Frame ---
+    main_frame = ttk.Frame(app)
+    main_frame.pack(fill=X, padx=20, pady=10)
+    
+    ttk.Label(main_frame, text="视频链接 / 搜索页 / 播放列表:").pack(anchor=W)
+    
+    input_frame = ttk.Frame(main_frame)
+    input_frame.pack(fill=X, pady=5)
+    
+    video_link_entry = ttk.Entry(input_frame)
     video_link_entry.pack(side=LEFT, expand=YES, fill=X)
-    load_whisper_button = ttk.Button(video_link_frame, text="加载Whisper", command=load_whisper_model, bootstyle="success-outline")
-    load_whisper_button.pack(side=RIGHT, padx=5)
-    submit_button = ttk.Button(video_link_frame, text="下载视频", command=on_submit_click)
+    
+    submit_button = ttk.Button(input_frame, text="开始处理", command=on_submit_click)
     submit_button.pack(side=RIGHT, padx=5)
-    video_link_frame.pack(fill=X, padx=20)
+    
+    ttk.Label(main_frame, text="支持输入单视频BV号、搜索结果页URL、播放列表URL或用户主页URL", font=("Helvetica", 10), foreground="gray").pack(anchor=W)
     
     log_text = ttk.ScrolledText(app, height=10, state="disabled")
     log_text.pack(padx=20, pady=10, fill=BOTH, expand=YES)
@@ -206,13 +277,9 @@ def main():
     show_result_button = ttk.Button(controls_frame, text="展示结果", command=on_show_result_click, bootstyle="success-outline")
     show_result_button.pack(side=LEFT, padx=10, pady=10)
     
-    model_var = ttk.StringVar(value="medium")
-    model_combobox = ttk.Combobox(controls_frame, textvariable=model_var, values=["tiny", "small", "medium", "large"])
-    model_combobox.pack(side=LEFT, padx=10, pady=10)
-    model_combobox.set("small")
+    # Model controls moved to top
     
-    confirm_model_button = ttk.Button(controls_frame, text="确认模型", command=on_confirm_model_click, bootstyle="primary-outline")
-    confirm_model_button.pack(side=LEFT, padx=10, pady=10)
+    # clear_log_button
     
     clear_log_button = ttk.Button(controls_frame, text="清空日志", command=on_clear_log_click, bootstyle=DANGER)
     clear_log_button.pack(side=LEFT, padx=10, pady=10)

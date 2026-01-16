@@ -26,21 +26,33 @@ def download_video(bv_number):
     ensure_folders_exist(output_dir)
     print(f"使用you-get下载视频: {video_url}")
     try:
-        result = subprocess.run(["you-get", "-l", "-o", output_dir, video_url], capture_output=True, text=True)
+        result = subprocess.run(["you-get", "-o", output_dir, video_url], capture_output=True, text=True)
         if result.returncode != 0:
-            print("下载失败:", result.stderr)
-        else:
-            print(result.stdout)
-            print(f"视频已成功下载到目录: {output_dir}")
-            video_files = glob.glob(os.path.join(output_dir, "*.mp4"))
-            if video_files:
-                # 删除xml文件
-                xml_files = glob.glob(os.path.join(output_dir, "*.xml"))
-                for xml_file in xml_files:
-                    os.remove(xml_file)
-            else:
-                file_path = ""
+            raise RuntimeError(f"下载失败: {result.stderr.strip()}")
+        print(result.stdout)
+        print(f"视频已成功下载到目录: {output_dir}")
+        video_files = []
+        for ext in ("*.mp4", "*.flv", "*.mkv", "*.avi"):
+            video_files.extend(glob.glob(os.path.join(output_dir, ext)))
+        if not video_files:
+            raise FileNotFoundError(f"未在目录中找到视频文件: {output_dir}")
+        # 删除xml文件
+        xml_files = glob.glob(os.path.join(output_dir, "*.xml"))
+        for xml_file in xml_files:
+            os.remove(xml_file)
     except Exception as e:
         print("发生错误:", str(e))
-        file_path = ""
+        raise
     return bv_number
+
+def clean_transcript(text):
+    """
+    Cleans the transcript text by removing known noise patterns.
+    Currently removes: "BV...的视频"
+    """
+    if not text:
+        return text
+    # Pattern to match "BV...的视频"
+    pattern = r"BV[a-zA-Z0-9]+的视频"
+    cleaned_text = re.sub(pattern, "", text)
+    return cleaned_text

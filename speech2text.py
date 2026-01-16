@@ -1,5 +1,6 @@
 import whisper
 import os
+from utils import clean_transcript
 
 whisper_model = None
 
@@ -32,11 +33,14 @@ def run_analysis(filename, model="tiny", prompt="以下是普通话的句子。"
     for fn in audio_files:
         print(f"正在转换第{i}/{len(audio_files)}个音频... {fn}")
         # 识别音频
+        # 识别音频
         result = whisper_model.transcribe(f"audio/slice/{filename}/{fn}", initial_prompt=prompt)
-        print("".join([i["text"] for i in result["segments"] if i is not None]))
+        text = "".join([i["text"] for i in result["segments"] if i is not None])
+        text = clean_transcript(text)
+        print(text)
 
         with open(f"outputs/{filename}.txt", "a", encoding="utf-8") as f:
-            f.write("".join([i["text"] for i in result["segments"] if i is not None]))
+            f.write(text)
             f.write("\n")
         i += 1
     
